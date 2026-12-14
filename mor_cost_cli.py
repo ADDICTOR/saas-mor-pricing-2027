@@ -12,9 +12,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
+
+
+def _require_finite(name: str, value: float, min_val: float, max_val: float | None = None) -> float:
+    v = float(value)
+    if not math.isfinite(v):
+        raise ValueError(f"{name} must be a finite number (got {value!r}).")
+    if v < min_val:
+        raise ValueError(f"{name} must be >= {min_val} (got {v}).")
+    if max_val is not None and v > max_val:
+        raise ValueError(f"{name} must be <= {max_val} (got {v}).")
+    return v
 
 DATA_PATH = Path(__file__).resolve().parent / "data" / "mor-pricing-2026-12.json"
 
@@ -33,18 +45,20 @@ def calculate_platform_fee(
     post_cliff: bool = False,
     include_payout: bool = True,
 ) -> dict[str, Any]:
-    """Compute exact monthly fees, net MRR, and effective percentage for one platform."""
-    mrr = max(1.0, float(mrr))
-    aov = max(1.0, float(aov))
-    tx_count = mrr / aov
+    """Compute exact monthly fees, signed net MRR, and effective percentage for one platform."""
+    mrr = _require_finite("mrr", mrr, 0.0)
+    aov = _require_finite("aov", aov, 1.0)
+    intl_pct = _require_finite("intl_pct", intl_pct, 0.0, 100.0)
+    paypal_pct = _require_finite("paypal_pct", paypal_pct, 0.0, 100.0)
+    tx_count = (mrr / aov) if mrr > 0.0 else 0.0
 
     base_pct = (
         float(platform["post_cliff_base_pct"])
         if post_cliff and platform.get("slug") == "stripe-managed-payments" and platform.get("post_cliff_base_pct")
         else float(platform["base_pct"])
     )
-    intl_frac = max(0.0, min(1.0, float(intl_pct) / 100.0))
-    pp_frac = max(0.0, min(1.0, float(paypal_pct) / 100.0))
+    intl_frac = intl_pct / 100.0
+    pp_frac = paypal_pct / 100.0
 
     intl_eff = intl_frac * (float(platform["intl_extra_pct"]) + float(platform["fx_extra_pct"]) * 0.5)
     sub_eff = float(platform["sub_extra_pct"]) if is_subscription else 0.0
@@ -56,7 +70,7 @@ def calculate_platform_fee(
     after_tx = max(0.0, mrr - pct_fee - fixed_fee - plan_fee)
 
     payout_fee = 0.0
-    if include_payout:
+    if include_payout and after_tx > 0.0:
         if platform.get("slug") == "dodo-payments":
             payout_fee = 5.0 if after_tx < 1000.0 else 0.0
         elif float(platform.get("payout_pct", 0.0)) > 0 or float(platform.get("payout_min_usd", 0.0)) > 0:
@@ -66,8 +80,8 @@ def calculate_platform_fee(
             )
 
     total_fee = pct_fee + fixed_fee + plan_fee + payout_fee
-    net_mrr = max(0.0, mrr - total_fee)
-    eff_pct = (total_fee / mrr) * 100.0
+    net_mrr = mrr - total_fee
+    eff_pct = round((total_fee / mrr) * 100.0, 2) if mrr > 0.0 else None
 
     return {
         "slug": platform["slug"],
@@ -85,7 +99,7 @@ def calculate_platform_fee(
         "payout_fee": round(payout_fee, 2),
         "total_fee": round(total_fee, 2),
         "net_mrr": round(net_mrr, 2),
-        "eff_pct": round(eff_pct, 2),
+        "eff_pct": eff_pct,
     }
 
 
@@ -150,6 +164,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    try:
+        _require_finite("--mrr", args.mrr, 0.0)
+        _require_finite("--aov", args.aov, 1.0)
+        _require_finite("--intl", args.intl, 0.0, 100.0)
+        _require_finite("--paypal", args.paypal, 0.0, 100.0)
+    except ValueError as exc:
+        print(f"INVALID INPUT: {exc}", file=sys.stderr)
+        return 2
     dataset = load_dataset()
     ranked = rank_platforms(
         dataset,
@@ -182,6 +204,7 @@ def main(argv: list[str] | None = None) -> int:
                     "results": ranked,
                 },
                 indent=2,
+                allow_nan=False,
             )
         )
         return 0
@@ -195,9 +218,11 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{'Platform':<34} {'Type':<9} {'Fee/mo':>10} {'Eff %':>7} {'Net MRR':>11} {'PayPal':>7} {'Keys':>6}")
     print("-" * 92)
     for r in ranked:
+        eff_str = f"{r['eff_pct']:>6.2f}%" if r["eff_pct"] is not None else "    N/A"
+        net_str = f"-${abs(r['net_mrr']):,.2f}" if r["net_mrr"] < 0 else f"${r['net_mrr']:,.2f}"
         print(
-            f"{r['name']:<34} {r['category']:<9} ${r['total_fee']:>9,.2f} {r['eff_pct']:>6.2f}% "
-            f"${r['net_mrr']:>10,.2f} {'Yes' if r['supports_paypal'] else 'No':>7} "
+            f"{r['name']:<34} {r['category']:<9} ${r['total_fee']:>9,.2f} {eff_str} "
+            f"{net_str:>11} {'Yes' if r['supports_paypal'] else 'No':>7} "
             f"{'Yes' if r['supports_license_keys'] else 'No':>6}"
         )
     if len(ranked) >= 2:
@@ -207,6 +232,10 @@ def main(argv: list[str] | None = None) -> int:
             f"Lowest fee: {ranked[0]['short_name']} (${ranked[0]['total_fee']:,.2f}/mo) | "
             f"Annual spread vs {ranked[-1]['short_name']}: ${spread_yr:,.0f}/yr"
         )
+        if args.paypal > 0 and not ranked[0]["supports_paypal"] and not args.paypal_only:
+            print(
+                f"Note: {ranked[0]['short_name']} does not support native PayPal (pass --paypal-only to exclude incompatible platforms)."
+            )
         print("Interactive calculator & migration guides: https://calcmor.com")
     return 0
 

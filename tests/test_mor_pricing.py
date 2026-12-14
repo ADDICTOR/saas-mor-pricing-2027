@@ -102,6 +102,23 @@ class TestMoRPricingDataset(unittest.TestCase):
         fees = [r["total_fee"] for r in payload["results"]]
         self.assertEqual(fees, sorted(fees))
 
+    def test_zero_mrr_negative_net_and_nonfinite_rejection(self) -> None:
+        paddle_zero = cli.calculate_platform_fee(self.by_slug["paddle"], mrr=0, aov=10, intl_pct=0, paypal_pct=0)
+        self.assertEqual(paddle_zero["net_mrr"], 0.0)
+        self.assertIsNone(paddle_zero["eff_pct"])
+
+        growth_zero = cli.calculate_platform_fee(self.by_slug["polar-growth"], mrr=0, aov=10, intl_pct=0, paypal_pct=0)
+        self.assertEqual(growth_zero["net_mrr"], -100.0)
+        self.assertIsNone(growth_zero["eff_pct"])
+
+        growth_loss = cli.calculate_platform_fee(self.by_slug["polar-growth"], mrr=100, aov=1, intl_pct=0, paypal_pct=0)
+        self.assertAlmostEqual(growth_loss["total_fee"], 138.60, places=2)
+        self.assertAlmostEqual(growth_loss["net_mrr"], -38.60, places=2)
+
+        for bad in (["--mrr", "nan"], ["--aov", "0"], ["--mrr", "-5"]):
+            proc = subprocess.run([sys.executable, str(ROOT / "mor_cost_cli.py"), *bad], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 2, msg=f"Expected exit 2 for {bad}, got {proc.returncode}")
+
 
 if __name__ == "__main__":
     unittest.main()

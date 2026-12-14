@@ -23,7 +23,7 @@
       "native_affiliate": false,
       "handles_global_tax": true,
       "dispute_fee_usd": 20,
-      "payout_schedule": "Monthly or twice-monthly (Wire / Payoneer / PayPal)",
+      "payout_schedule": "Monthly or twice-monthly (Bank wire / ACH / SEPA / Payoneer)",
       "promo_note": "Flat all-in 5% + $0.50 with zero hidden international card, subscription, or PayPal surcharges.",
       "best_for": "Global B2B SaaS with 40%+ non-US customers who want one predictable all-in MoR rate including PayPal and automated VAT/sales tax remittance.",
       "pitfall": "No built-in affiliate tracking or license keys — you must pay $15–$49/mo extra for third-party tools like Rewardful or Tolt if you run partner programs.",
